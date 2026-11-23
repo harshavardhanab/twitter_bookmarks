@@ -1,9 +1,14 @@
-"""Translate displayed tweet text to English with a local M2M100 model."""
+"""Translate displayed tweet text to English with a local M2M100 model.
+
+Text that can't be translated (model not installed, unsupported language, a line the
+model copies unchanged) is shown as it was, so nothing is hidden from the reader.
+"""
 
 from __future__ import annotations
 
 import json
 import re
+import sys
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
@@ -13,10 +18,17 @@ from . import db
 MODEL = "gn64/M2M100_418M_CTranslate2"
 REVISION = "18e406c615ef2991fa74d53734bf66b0a6b10cb4"
 MODEL_FILES = ("config.json", "model.bin", "sentencepiece.bpe.model", "shared_vocabulary.json")
-UNAVAILABLE = "[English translation unavailable]"
 PRESERVED = re.compile(r"(https?://[^\s<>]+|[\r\n]+)")
 HANDLE = re.compile(r"(?<!\w)@[A-Za-z0-9_]+")
 INPUT_TOKENS = 384
+# Languages not written in Latin script: a Latin-only line in a tweet X tagged with one
+# of these (an English title in a Japanese post, say) is not in that language.
+NON_LATIN = frozenset(
+    "am ar be bg bn el fa gu he hi hy ja ka kk km kn ko ky lo mk ml mn mr my ne or pa ps "
+    "ru si ta te tg th uk ur yi zh".split()
+)
+# How sure the detector must be that a line is English to overrule X's language tag.
+ENGLISH_OVER_HINT = 0.3
 
 
 def tweet_language(raw: str | None) -> str | None:
@@ -62,22 +74,33 @@ def _detector():
 
 @lru_cache(maxsize=1)
 def _model(cache: Path):
-    from ctranslate2 import Translator
-    from sentencepiece import SentencePieceProcessor
+    """(translator, tokenizer, languages), or None when the model isn't installed."""
+    try:
+        from ctranslate2 import Translator
+        from sentencepiece import SentencePieceProcessor
 
-    path = _snapshot(cache, offline=True)
-    vocabulary = json.loads((path / "shared_vocabulary.json").read_text(encoding="utf-8"))
+        path = _snapshot(cache, offline=True)
+        vocabulary = json.loads((path / "shared_vocabulary.json").read_text(encoding="utf-8"))
+        tokenizer = SentencePieceProcessor(model_file=str(path / "sentencepiece.bpe.model"))
+        translator = Translator(str(path), device="cpu", intra_threads=2)
+    except (ImportError, OSError, RuntimeError, ValueError) as e:
+        print(f"bm: English translation unavailable, showing original text ({type(e).__name__}; "
+              "run: bm translate-setup)", file=sys.stderr)
+        return None
     languages = {token for token in vocabulary if re.fullmatch(r"__[a-z]{2,3}__", token)}
-    tokenizer = SentencePieceProcessor(model_file=str(path / "sentencepiece.bpe.model"))
-    return Translator(str(path), device="cpu", intra_threads=2), tokenizer, languages
+    return translator, tokenizer, languages
 
 
 @lru_cache(maxsize=512)
 def _translate_text(text: str, language: str, cache: Path) -> str:
-    translator, tokenizer, languages = _model(cache)
+    """English translation of `text`, or "" when it can't be translated."""
+    loaded = _model(cache)
+    if loaded is None:
+        return ""
+    translator, tokenizer, languages = loaded
     source = f"__{language}__"
     if source not in languages:
-        raise ValueError(f"Unsupported translation language {language}")
+        return ""
     pieces = tokenizer.encode(text, out_type=str)
     inputs = [
         [source, *pieces[i:i + INPUT_TOKENS], "</s>"]
@@ -97,45 +120,59 @@ def _latin_only(text: str) -> bool:
     )
 
 
-def _language(sample: str) -> str | None:
+def _detect(sample: str) -> tuple[str, float] | None:
     values = _detector().compute_language_confidence_values(sample)
     if not values or not values[0].value:
         return None
-    code = values[0].language.iso_code_639_1.name.lower()
+    return values[0].language.iso_code_639_1.name.lower(), values[0].value
+
+
+def _language(sample: str) -> str | None:
+    """The sample's language when the detector is reasonably sure (or it isn't Latin script)."""
+    found = _detect(sample)
+    if found is None:
+        return None
+    code, confidence = found
     # A single Latin-script word is often an English name or identifier.
     minimum = 0.25 if len(sample.split()) == 1 else 0.1
-    if code == "en" or values[0].value >= minimum or not _latin_only(sample):
+    if code == "en" or confidence >= minimum or not _latin_only(sample):
         return code
     return None
+
+
+def _part_language(sample: str, hint: str | None) -> str | None:
+    """Language of one line. X's tag for the whole tweet decides, unless the line is in
+    another script than the tagged language or is clearly English."""
+    latin = _latin_only(sample)
+    if hint and (hint in NON_LATIN) != latin:
+        found = _detect(sample)
+        if found and found[0] == "en" and found[1] >= ENGLISH_OVER_HINT:
+            return "en"
+        return hint
+    return _language(sample)
 
 
 def _english_part(part: str, hint: str | None) -> str:
     sample = HANDLE.sub("", part).strip()
     if not any(char.isalpha() for char in sample):
         return part
-    latin = _latin_only(sample)
-    code = _language(sample) if not hint or (hint == "en" and not latin) else hint
-    if code is None:
-        return part if latin else UNAVAILABLE
-    if code == "en":
+    code = _part_language(sample, hint)
+    if code is None or code == "en":
         return part
-
     text = part.strip()
     try:
         translated = _translate_text(text, code, db.home() / "models")
     except (ImportError, OSError, RuntimeError, ValueError):
         translated = ""
-    if not translated or translated == text:
-        # A model sometimes copies names or products verbatim.
-        if text.isascii() and len(text.split()) == 1 and translated:
-            return part
-        return UNAVAILABLE
+    if not translated:
+        return part
     start = len(part) - len(part.lstrip())
     end = len(part.rstrip())
     return part[:start] + translated + part[end:]
 
 
 def english(text: str | None, source_language: str | None = None) -> str | None:
+    """`text` with each non-English line translated; URLs and line breaks kept as they are."""
     if not text:
         return text
     parts = PRESERVED.split(text)

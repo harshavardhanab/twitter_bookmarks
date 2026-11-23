@@ -27,7 +27,8 @@ mcp = FastMCP(
         "An empty result is not proof: check the returned mode and note (keyword-only means "
         "semantic search was unavailable), retry with mode='semantic', fewer and more distinctive "
         "words, no filters, and the key term in the post's likely original language. "
-        "Present tweet text in English. For recent X bookmarks, use recent_bookmarks "
+        "Present tweet text in English: X text comes back translated when the local model is "
+        "installed; translate any that is still in another language. For recent X bookmarks, use recent_bookmarks "
         "with in_list='bookmark' and preserve its order."
     ),
 )
@@ -60,7 +61,8 @@ def search_bookmarks(
     url, link_url, score}], "note"?}. "mode" is the mode actually used: "keyword" with a
     "note" means semantic search was unavailable, so an empty result is inconclusive.
     English queries can find posts written in other languages through semantic search.
-    X snippets are translated into English for display. Pass a result's id to
+    X snippets are translated into English for display when the translation model is
+    installed; otherwise they keep their original language. Pass a result's id to
     get_bookmark for the full text.
     """
     conn = db.connect()

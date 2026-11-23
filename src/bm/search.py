@@ -140,14 +140,14 @@ def semantic(conn, q, n=50, **filters) -> list[tuple[int, str]]:
             "FROM chunks c JOIN vec_chunks v ON v.rowid = c.id "
             f"WHERE c.item_id IN (SELECT i.id FROM items i WHERE 1 = 1{where}) "
             "ORDER BY distance LIMIT ?",
-            (qv, *args, n * 8),
+            (qv, *args, n * embed.MAX_CHUNKS),
         ).fetchall()
     else:
         rows = conn.execute(
             "SELECT c.item_id, c.text, v.distance FROM vec_chunks v "
             "JOIN chunks c ON c.id = v.rowid WHERE v.embedding MATCH ? AND k = ? "
             "ORDER BY v.distance",
-            (qv, min(n * 4, 4096)),
+            (qv, min(n * 8, 4096)),
         ).fetchall()
     best: dict[int, str] = {}
     for r in rows:

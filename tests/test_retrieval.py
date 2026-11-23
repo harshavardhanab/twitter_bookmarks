@@ -53,12 +53,22 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(stored["text"], "你好世界")
         self.assertEqual(json.loads(stored["meta"])["quoted"]["text"], "Hola mundo")
 
-    def test_translation_preserves_urls_and_hides_text_when_unavailable(self):
-        with patch.object(translate, "_translate_text", side_effect=OSError):
+    def test_translation_preserves_urls_and_shows_original_when_unavailable(self):
+        for failure in ({"side_effect": OSError}, {"return_value": ""}):
+            with self.subTest(**failure), patch.object(translate, "_translate_text", **failure):
+                self.assertEqual(
+                    translate.english("你好世界\nhttps://example.com"),
+                    "你好世界\nhttps://example.com",
+                )
+
+    def test_english_line_in_tagged_tweet_is_not_translated(self):
+        text = "新しい論文が出ました。\nAttention Is All You Need: a new architecture for sequence transduction"
+        with patch.object(translate, "_translate_text", return_value="A new paper is out.") as model:
             self.assertEqual(
-                translate.english("你好世界\nhttps://example.com"),
-                "[English translation unavailable]\nhttps://example.com",
+                translate.english(text, "ja"),
+                "A new paper is out.\nAttention Is All You Need: a new architecture for sequence transduction",
             )
+            self.assertEqual(model.call_count, 1)
 
     def test_x_language_hint_disambiguates_short_tweets(self):
         self.insert("1", text="Hola", raw={"legacy": {"lang": "es"}})

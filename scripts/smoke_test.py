@@ -153,6 +153,9 @@ def ranking_checks(home: Path) -> None:
 
         table = "Results below.\n" + "| model | 26.67 | 30.30 | 67.50 |\n" * 120
         check("table-only chunks are dropped (first chunk kept)", len(embed.chunk(table)) == 1)
+        long = "Gradient clipping limits the norm before the optimizer step. " * 60 + "梯度裁剪可以稳定训练。" * 80
+        sizes = [len(embed.tokenizer().encode(c).ids) for c in embed.chunk(long)]
+        check("chunks fit the model's 128-token input", len(sizes) > 1 and max(sizes) <= 128, str(sizes))
         page = "Title:Foo\nView PDF HTML (experimental)\nAbstract: we do X.\nSubmission history\n[v1] ...\nBibliographic and Citation Tools\narXivLabs: ..."
         check("arXiv page chrome stripped", db.clean_page_text(page) == "Title:Foo\nAbstract: we do X.")
 

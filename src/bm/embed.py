@@ -17,12 +17,14 @@ QUERY_PREFIX = ""
 DOC_PREFIX = ""
 LEGACY_MODEL = "BAAI/bge-small-en-v1.5"  # what databases without an embed_model setting hold
 DIM = 384
-CHUNK = 1200
-OVERLAP = 200
-MAX_CHUNKS = 8
+# The model reads at most 128 tokens (including two special tokens) and ignores the rest,
+# so chunks are cut by its own tokenizer, with a little slack.
+CHUNK_TOKENS = 120
+OVERLAP_TOKENS = 20
+MAX_CHUNKS = 16
 CONTENT_CHARS = 6000
 BATCH = 32
-CHUNKER = "2"  # bump when chunking or document cleanup changes, to re-embed everything
+CHUNKER = "3"  # bump when chunking or document cleanup changes, to re-embed everything
 
 
 def load_vec(conn: sqlite3.Connection) -> None:
@@ -48,6 +50,17 @@ def model():
     cache.mkdir(exist_ok=True)
     _register(TextEmbedding)
     return TextEmbedding(MODEL, cache_dir=str(cache))
+
+
+@lru_cache(maxsize=1)
+def tokenizer():
+    """The model's tokenizer without truncation or padding, for measuring chunks."""
+    from tokenizers import Tokenizer
+
+    tok = Tokenizer.from_str(model().model.tokenizer.to_str())
+    tok.no_truncation()
+    tok.no_padding()
+    return tok
 
 
 def _register(TextEmbedding) -> None:
@@ -106,33 +119,39 @@ def junk(text: str) -> bool:
     return letters < 0.35 or (text.count("|") / n > 0.04 and letters < 0.6)
 
 
-def chunk(text: str) -> list[str]:
-    """~1200-char chunks with 200 overlap, cut at whitespace where possible, max 8.
+def _word_start(text: str, offset: int) -> bool:
+    return offset == 0 or text[offset - 1].isspace()
 
-    Junk chunks (see `junk`) are dropped, except the first, which holds the post itself.
+
+def chunk(text: str, tok=None) -> list[str]:
+    """Chunks of at most CHUNK_TOKENS model tokens, overlapping by OVERLAP_TOKENS, max 16.
+
+    Cuts fall between words where one is near. Junk chunks (see `junk`) are dropped,
+    except the first, which holds the post itself.
     """
     text = text.strip()
-    if len(text) <= CHUNK:
-        return [text] if text else []
-    out, start = [], 0
-    while start < len(text) and len(out) < MAX_CHUNKS:
-        end = min(start + CHUNK, len(text))
-        if end < len(text):
-            cut = text.rfind(" ", start + CHUNK // 2, end)
-            if cut > 0:
-                end = cut
-        out.append(text[start:end].strip())
-        if end >= len(text):
+    if not text:
+        return []
+    spans = (tok or tokenizer()).encode(text, add_special_tokens=False).offsets
+    if len(spans) <= CHUNK_TOKENS:
+        return [text]
+    out, i = [], 0
+    while i < len(spans) and len(out) < MAX_CHUNKS:
+        j = min(i + CHUNK_TOKENS, len(spans))
+        if j < len(spans):
+            # end before the nearest token that starts a word (none in unspaced CJK text)
+            j = next((k for k in range(j, j - OVERLAP_TOKENS, -1)
+                      if _word_start(text, spans[k][0])), j)
+        out.append(text[spans[i][0]:spans[j - 1][1]].strip())
+        if j >= len(spans):
             break
-        start = max(end - OVERLAP, start + 1)
-        sp = text.find(" ", start, end)
-        if 0 <= sp < start + 50:
-            start = sp + 1
+        i = max(j - OVERLAP_TOKENS, i + 1)
+        i = next((k for k in range(i, min(i + 10, j)) if _word_start(text, spans[k][0])), i)
     return [c for k, c in enumerate(out) if c and (k == 0 or not junk(c))]
 
 
 def _hash(doc: str) -> str:
-    return hashlib.sha256(f"{MODEL}\n{DOC_PREFIX}\n{CHUNK}/{OVERLAP}/{MAX_CHUNKS}/{CHUNKER}\n{doc}".encode()).hexdigest()
+    return hashlib.sha256(f"{MODEL}\n{DOC_PREFIX}\n{CHUNK_TOKENS}/{OVERLAP_TOKENS}/{MAX_CHUNKS}/{CHUNKER}\n{doc}".encode()).hexdigest()
 
 
 def _batched(seq: list, n: int) -> Iterable[list]:
@@ -156,21 +175,22 @@ def embed_all(conn: sqlite3.Connection, log: Callable[[str], None] = print) -> d
         conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('embed_rebuilding', '1')")
         db.set_setting(conn, "embed_model", MODEL)  # commits
     known = dict(conn.execute("SELECT item_id, hash FROM item_embed").fetchall())
-    todo = []  # (item_id, hash, chunks)
+    changed = []  # (item_id, hash, document)
     for (item_id,) in conn.execute("SELECT id FROM items ORDER BY id").fetchall():
         doc = document(conn, item_id)
         h = _hash(doc)
         if known.get(item_id) != h:
-            todo.append((item_id, h, chunk(doc)))
-    stats = {"items": len(todo), "chunks": sum(len(c) for _, _, c in todo)}
-    if not todo:
+            changed.append((item_id, h, doc))
+    if not changed:
         conn.execute("DELETE FROM settings WHERE key = 'embed_rebuilding'")
         db.set_setting(conn, "embed_model", MODEL)
         log("embed: up to date")
-        return stats
+        return {"items": 0, "chunks": 0}
 
-    log(f"embed: {stats['items']} items, {stats['chunks']} chunks ({MODEL})")
     m = model()
+    todo = [(item_id, h, chunk(doc)) for item_id, h, doc in changed]  # (item_id, hash, chunks)
+    stats = {"items": len(todo), "chunks": sum(len(c) for _, _, c in todo)}
+    log(f"embed: {stats['items']} items, {stats['chunks']} chunks ({MODEL})")
     done = 0
     for group in _batched(todo, BATCH):
         texts = [c for _, _, chunks in group for c in chunks]

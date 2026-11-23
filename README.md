@@ -102,8 +102,9 @@ the local mirror first saw an item.
 
 Run `bm translate-setup` once to download the local English translation model
 (about 494 MB). Search, recent, and get then display X tweet text in English,
-including quotes and replies. Translation runs locally. The database, search
-index, and Markdown export continue to use the original text.
+including quotes and replies. Without the model, and for lines it can't translate,
+they show the original text. Translation runs locally. The database, search index,
+and Markdown export continue to use the original text.
 
 ## Use it from LLM agents
 

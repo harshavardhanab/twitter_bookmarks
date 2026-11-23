@@ -55,9 +55,9 @@ An empty or off-topic result does not prove the owner never saved it. Before say
 Semantic search is multilingual. English queries can find posts written in other
 languages, including Chinese, Japanese and Korean.
 When an English query misses a post, try the key term in the post's likely language.
-Present tweet text in English. Use the translations from `bm` or the MCP tool, and
-translate any original-language text returned by an older version before showing it.
-If a translation is unavailable, share the post link and say so.
+Present tweet text in English. `bm` and the MCP tools translate X text when the local
+translation model is installed (`bm translate-setup`). Text they could not translate
+comes back in its original language: translate it yourself before showing it.
 
 For recent X bookmarks use `recent_bookmarks(in_list="bookmark")` or
 `bm recent -n 20 --list bookmark --json`. Use `like` for X likes. Preserve the
