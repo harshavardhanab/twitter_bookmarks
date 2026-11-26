@@ -201,6 +201,20 @@ scripts/install-launchd.sh --uninstall
 It runs `bm sync` through `scripts/bm-sync.sh`, writes `logs/sync-YYYY-MM-DD.log`
 (30 days are kept), and skips a run if another sync is still going.
 
+**Telegram notifications (optional):**
+```bash
+bm config telegram_bot_token <token>
+bm config telegram_chat_id <chat_id>
+bm notify test
+```
+`scripts/bm-sync.sh` passes `--notify` automatically, sending a summary on both success and failure (env vars `BM_TELEGRAM_BOT_TOKEN` and `BM_TELEGRAM_CHAT_ID` also work).
+
+**Telegram bot (`/sync`, `/status`):**
+```bash
+scripts/install-bot-launchd.sh           # run `bm bot` as an always-on LaunchAgent
+```
+Send `/sync`, `/sync hn`, `/sync x`, or `/status` to your bot in Telegram.
+
 **cron (anywhere):**
 ```cron
 30 9 * * * $HOME/.local/bin/bm sync >> $HOME/.local/share/bm/sync.log 2>&1
@@ -244,6 +258,7 @@ linked pages (httpx → trafilatura / pypdf) ───────────�
 | `src/bm/links.py` | Linked-page fetching |
 | `src/bm/embed.py`, `src/bm/search.py` | Embeddings and hybrid search |
 | `src/bm/api.py`, `src/bm/cli.py`, `src/bm/mcp_server.py` | Read operations, CLI and MCP server |
+| `src/bm/notify.py`, `src/bm/bot.py` | Telegram sync summaries and `/sync` / `/status` command bot |
 
 ## Development
 

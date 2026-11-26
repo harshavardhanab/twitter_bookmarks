@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Always-on Telegram command bot for `bm`. Rendered and installed by
+  scripts/install-bot-launchd.sh.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.bm.bot</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__WRAPPER__</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__LOGDIR__/bot.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOGDIR__/bot.log</string>
+</dict>
+</plist>

@@ -22,7 +22,7 @@ trap 'rmdir "$LOCK"' EXIT
 
 {
   echo "=== $(date '+%F %T') bm sync $* ==="
-  uv run --project "$REPO" bm sync "$@"
+  uv run --project "$REPO" bm sync --notify "$@"
   echo "=== exit $? at $(date '+%F %T') ==="
 } >> "$LOG" 2>&1
 
