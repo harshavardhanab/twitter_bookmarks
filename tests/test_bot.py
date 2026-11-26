@@ -132,11 +132,13 @@ class HandleUpdateTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertIn("bm status", sent[0])
         self.assertIn("idle", sent[0])
-        self.assertIn("Items", sent[0])
-        self.assertIn("(+2 new)", sent[0])
-        self.assertIn("(+3 new)", sent[0])
+        self.assertIn("Totals", sent[0])
+        self.assertIn("+2 new (", sent[0])
+        self.assertIn("+3 new (", sent[0])
         self.assertIn("Last run", sent[0])
         self.assertIn("3 bookmarks, 2 HN", sent[0])
+        self.assertLess(sent[0].index("Last run"), sent[0].index("Totals"))
+        self.assertLess(sent[0].index("Last sync"), sent[0].index("Totals"))
 
     def test_cmd_sync_persists_last_sync_summary_and_new_counts(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"BM_HOME": tmp}):

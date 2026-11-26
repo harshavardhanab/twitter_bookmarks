@@ -48,7 +48,7 @@ def _fmt_local_ts(iso_ts: str | None) -> str:
 def _fmt_source_sync(ts: str | None, new_count: str | None) -> str:
     base = _fmt_local_ts(ts)
     if new_count is not None:
-        return f"{base} (+{html.escape(new_count)} new)"
+        return f"+{html.escape(new_count)} new ({base})"
     return base
 
 
@@ -64,21 +64,7 @@ def format_status(conn: sqlite3.Connection, sync_running: bool) -> str:
     new_bm = db.get_setting(conn, "last_sync_new_x_bookmarks")
     new_likes = db.get_setting(conn, "last_sync_new_x_likes")
 
-    lines = [
-        f"📊 <b>bm status</b> ({state_label})",
-        f"• <b>Items</b>: {st.get('items', 0)} total "
-        f"(X bookmarks: {lists.get('bookmark', 0)}, "
-        f"X likes: {lists.get('like', 0)}, "
-        f"HN: {lists.get('favorite', 0)})",
-        f"• <b>Links</b>: {links.get('with_text', 0)} ok, "
-        f"{links.get('pending', 0)} pending, "
-        f"{links.get('failed', 0)} failed",
-        f"• <b>Embedded</b>: {st.get('embedded_items', 0)} items",
-        "• <b>Last sync</b>:",
-        f"  HN: {_fmt_source_sync(last.get('hn'), new_hn)}",
-        f"  X bookmarks: {_fmt_source_sync(last.get('x_bookmarks'), new_bm)}",
-        f"  X likes: {_fmt_source_sync(last.get('x_likes'), new_likes)}",
-    ]
+    lines = [f"📊 <b>bm status</b> ({state_label})"]
 
     raw_summary = db.get_setting(conn, "last_sync_summary")
     if raw_summary:
@@ -99,6 +85,21 @@ def format_status(conn: sqlite3.Connection, sync_running: bool) -> str:
             lines.append(f"• <b>Last run</b>: {badge} at {when} ({dur}){grabbed}")
         except (ValueError, TypeError):
             pass
+
+    lines.extend([
+        "• <b>Last sync</b>:",
+        f"  X bookmarks: {_fmt_source_sync(last.get('x_bookmarks'), new_bm)}",
+        f"  X likes: {_fmt_source_sync(last.get('x_likes'), new_likes)}",
+        f"  HN: {_fmt_source_sync(last.get('hn'), new_hn)}",
+        f"• <b>Totals</b>: {st.get('items', 0)} items "
+        f"(X bookmarks: {lists.get('bookmark', 0)}, "
+        f"X likes: {lists.get('like', 0)}, "
+        f"HN: {lists.get('favorite', 0)})",
+        f"• <b>Links</b>: {links.get('with_text', 0)} ok, "
+        f"{links.get('pending', 0)} pending, "
+        f"{links.get('failed', 0)} failed · "
+        f"<b>Embedded</b>: {st.get('embedded_items', 0)}",
+    ])
 
     return "\n".join(lines)
 
