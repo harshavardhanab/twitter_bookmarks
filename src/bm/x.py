@@ -2,7 +2,7 @@
 
 The owner logs in once in a headed Chrome window (`bm x login`); the session lives
 in `data/x-profile`. `bm x sync` reopens that profile, scrolls /i/bookmarks and
-records every Bookmarks GraphQL response. Raw responses are kept in `data/raw/x/`
+records timeline GraphQL responses. Raw responses are kept in `data/raw/x/`
 so the parser can be re-run over them (`bm reparse x`).
 """
 
@@ -16,7 +16,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
 
 from . import db
 
@@ -102,14 +102,16 @@ def _media(legacy: dict) -> list[dict]:
 def _text_and_links(tweet: dict) -> tuple[str, list[str]]:
     legacy = tweet["legacy"]
     note = (((tweet.get("note_tweet") or {}).get("note_tweet_results") or {}).get("result")) or {}
-    text = note.get("text") or legacy.get("full_text") or ""
+    text = note.get("text") or (tweet.get("details") or {}).get("full_text") or legacy.get("full_text") or ""
 
     url_entities = list((legacy.get("entities") or {}).get("urls") or [])
+    url_entities += tweet.get("url_entities") or []
     url_entities += list(((note.get("entity_set") or {}).get("urls")) or [])
     media_tco = {
         m.get("url")
         for m in ((legacy.get("entities") or {}).get("media") or [])
         + ((legacy.get("extended_entities") or {}).get("media") or [])
+        + (tweet.get("media_entities2") or [])
         if m.get("url")
     }
 
@@ -131,14 +133,16 @@ def parse_tweet(result: Any, rank: str | None = None, depth: int = 0) -> dict | 
     if tweet is None:
         return None
     legacy = tweet["legacy"]
+    details = tweet.get("details") or {}
+    counts = tweet.get("counts") or legacy
     tid = str(tweet["rest_id"])
     screen_name, name = _author(tweet)
     text, links = _text_and_links(tweet)
 
     meta: dict[str, Any] = {
-        k.removesuffix("_count"): legacy[k]
+        k.removesuffix("_count"): counts[k]
         for k in ("favorite_count", "retweet_count", "reply_count", "quote_count", "bookmark_count")
-        if k in legacy
+        if k in counts
     }
     views = (tweet.get("views") or {}).get("count")
     if views is not None:
@@ -148,6 +152,8 @@ def parse_tweet(result: Any, rank: str | None = None, depth: int = 0) -> dict | 
     if legacy.get("in_reply_to_status_id_str"):
         meta["in_reply_to"] = legacy["in_reply_to_status_id_str"]
     media = _media(legacy)
+    if not media and tweet.get("media_entities2"):
+        media = _media({"extended_entities": {"media": tweet["media_entities2"]}})
     if media:
         meta["media"] = media
 
@@ -169,6 +175,10 @@ def parse_tweet(result: Any, rank: str | None = None, depth: int = 0) -> dict | 
             meta["quoted"]["id"] = meta["quoted"].pop("source_id")
             links += [u for u in quoted["links"] if u not in links]
 
+    created_at = parse_date(legacy.get("created_at"))
+    if not created_at and isinstance(details.get("created_at_ms"), (int, float)):
+        created_at = datetime.fromtimestamp(details["created_at_ms"] / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+
     return {
         "source": "x",
         "source_id": tid,
@@ -179,7 +189,7 @@ def parse_tweet(result: Any, rank: str | None = None, depth: int = 0) -> dict | 
         "text": text,
         "author": screen_name,
         "author_name": name,
-        "created_at": parse_date(legacy.get("created_at")),
+        "created_at": created_at,
         "bookmark_rank": None,
         "list_rank": rank,
         "meta": meta,
@@ -282,9 +292,24 @@ def parse_any(data: Any) -> list[dict]:
 
 # X lists bm mirrors: GraphQL operation, raw capture folder, stored list name
 LISTS = {
-    "bookmarks": {"list": "bookmark", "op": "Bookmarks", "raw": "x"},
-    "likes": {"list": "like", "op": "Likes", "raw": "x-likes"},
+    "bookmarks": {"list": "bookmark", "op": "Bookmarks", "history_op": "BookmarkTimeline", "raw": "x"},
+    "likes": {"list": "like", "op": "Likes", "history_op": "likesQuery", "raw": "x-likes"},
 }
+
+
+def _first_timeline_url(url: str) -> str:
+    """Remove the pagination cursor from an observed History timeline request."""
+    parts = urlsplit(url)
+    query = parse_qs(parts.query, keep_blank_values=True)
+    try:
+        variables = json.loads(query["variables"][0])
+        if not isinstance(variables, dict) or "cursor" not in variables:
+            raise ValueError("missing cursor")
+        del variables["cursor"]
+        query["variables"] = [json.dumps(variables, separators=(",", ":"))]
+    except (KeyError, IndexError, TypeError, ValueError) as e:
+        raise XError("Could not reconstruct the first X History page") from e
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
 
 
 def past_cutoff(items: list[dict], since: str | None) -> bool:
@@ -336,6 +361,19 @@ def store(
     new = 0
     for item in sorted(items, key=key):
         item = dict(item, list=list_name)
+        if isinstance(item.get("raw"), dict) and "details" in item["raw"]:
+            old = conn.execute(
+                "SELECT * FROM items WHERE source = 'x' AND source_id = ?", (item["source_id"],)
+            ).fetchone()
+            if old:
+                # History's slimmer payload omits fields present in older captures.
+                for field in ("title", "link_url", "created_at", "author", "author_name"):
+                    item[field] = item.get(field) or old[field]
+                if not item.get("text") or (old["text"] or "").startswith(item["text"]):
+                    item["text"] = old["text"] or item.get("text")
+                item["meta"] = {**json.loads(old["meta"] or "{}"), **item.get("meta", {})}
+                if old["raw"]:
+                    item["raw"] = json.loads(old["raw"])
         if list_name == "bookmark":
             item["bookmark_rank"] = item.get("list_rank")
         db.upsert_item(conn, item, touch=touch)
@@ -573,7 +611,7 @@ def sync(
     cfg = LISTS[what]
     if max_scrolls is None:
         max_scrolls = 5000 if full else 300
-    op_re = re.compile(rf"/graphql/[^/]+/{cfg['op']}(?:\?|$)")
+    op_re = re.compile(rf"/graphql/[^/]+/(?:{cfg['op']}|{cfg['history_op']})(?:\?|$)")
 
     out = raw_dir(what)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -585,41 +623,70 @@ def sync(
         "SELECT i.source_id FROM items i JOIN item_lists l ON l.item_id = i.id "
         "WHERE i.source = 'x' AND l.list = ?", (cfg["list"],))}
     collected: dict[str, dict] = {}  # stored together at the end, oldest first
+    history_started = False
 
     def on_response(resp):
-        if op_re.search(resp.url) and resp.request.resource_type in ("xhr", "fetch"):
+        if (urlsplit(resp.url).hostname in ("api.x.com", "x.com", "twitter.com", "api.twitter.com")
+                and op_re.search(resp.url) and resp.request.resource_type in ("xhr", "fetch")):
             pending.append(resp)
 
     def drain() -> list[int]:
         """Process captured responses; return the new-tweet count of each one with tweets."""
+        nonlocal history_started
         counts = []
         while pending:
             resp = pending.pop(0)
+            bodies = []
+            if not history_started and urlsplit(resp.url).path.endswith("/" + cfg["history_op"]):
+                # The History page renders its first batch on the server. Its first
+                # browser request is already paginated, so replay it without cursor.
+                headers = {
+                    k: v for k, v in resp.request.all_headers().items()
+                    if k in ("authorization", "x-csrf-token", "x-twitter-auth-type",
+                             "x-twitter-active-user", "x-twitter-client-language")
+                }
+                first = ctx.request.get(_first_timeline_url(resp.url), headers=headers)
+                if not first.ok:
+                    raise XError(f"Could not fetch the first X {what} page (HTTP {first.status})")
+                try:
+                    first_body = first.json()
+                except Exception as e:
+                    raise XError(f"Could not decode the first X {what} page") from e
+                if not isinstance(first_body, dict) or "data" not in first_body or first_body.get("errors"):
+                    raise XError(f"X returned an invalid first {what} page")
+                bodies.append(first_body)
+                history_started = True
             try:
-                body = resp.json()
+                bodies.append(resp.json())
             except Exception:  # body gone or not JSON
-                continue
-            stats["responses"] += 1
-            (out / f"{stamp}-{stats['responses']:03d}.json").write_text(
-                json.dumps(body, ensure_ascii=False), encoding="utf-8"
-            )
-            items = list(walk_response(body))
-            if not items:
-                continue  # end of list: only cursors
-            if reached_cutoff:
-                continue  # already past the cutoff
-            if past_cutoff(items, since):
-                items = [it for it in items if (it.get("created_at") or "") >= since]
-                reached_cutoff.append(True)
-            new = sum(1 for it in items if it["source_id"] not in known and it["source_id"] not in collected)
-            for it in items:
-                prev = collected.get(it["source_id"])
-                if prev and prev.get("list_rank") and not it.get("list_rank"):
-                    it["list_rank"] = prev["list_rank"]
-                collected[it["source_id"]] = it
-            stats["tweets"] += len(items)
-            counts.append(new)
-            log(f"x {what} response {stats['responses']}: {len(items)} tweets, {new} new")
+                pass
+            for body in bodies:
+                counts.extend(process_body(body))
+        return counts
+
+    def process_body(body) -> list[int]:
+        counts = []
+        stats["responses"] += 1
+        (out / f"{stamp}-{stats['responses']:03d}.json").write_text(
+            json.dumps(body, ensure_ascii=False), encoding="utf-8"
+        )
+        items = list(walk_response(body))
+        if not items:
+            return []  # end of list: only cursors
+        if reached_cutoff:
+            return []  # already past the cutoff
+        if past_cutoff(items, since):
+            items = [it for it in items if (it.get("created_at") or "") >= since]
+            reached_cutoff.append(True)
+        new = sum(1 for it in items if it["source_id"] not in known and it["source_id"] not in collected)
+        for it in items:
+            prev = collected.get(it["source_id"])
+            if prev and prev.get("list_rank") and not it.get("list_rank"):
+                it["list_rank"] = prev["list_rank"]
+            collected[it["source_id"]] = it
+        stats["tweets"] += len(items)
+        counts.append(new)
+        log(f"x {what} response {stats['responses']}: {len(items)} tweets, {new} new")
         return counts
 
     _check_profile_free()
